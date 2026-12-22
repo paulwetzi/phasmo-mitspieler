@@ -1,19 +1,21 @@
-"""MCP-Server (stdio) fuer den Phasmophobia-Mitspieler.
+"""MCP server (stdio) for the Phasmophobia companion.
 
-Stellt jeder Claude-Code-Sitzung die Daten des Lesetools als Werkzeuge bereit,
-egal in welchem Ordner sie laeuft. Nur Python-Standardbibliothek.
+SPDX-License-Identifier: GPL-3.0-or-later
 
-Der Server greift NICHT auf das Spiel zu. Er liest nur die Dateien, die
-phasmo_reader.py im Projektordner schreibt:
-    phasmo-state.json     aktueller Stand
-    phasmo-events.jsonl   Ereignisse
-    spike-runden.log      echter Geistertyp pro Runde (nur fuer phasmo_geist_geheim)
+Offers the reader's data as tools to every Claude Code session, no matter which
+folder it runs in. Python standard library only.
 
-Regel: Claude darf den Geistertyp kennen, sagt ihn dem Spieler
-aber NIE, auch nicht auf Nachfrage und auch nicht nach der Runde.
+The server does NOT touch the game. It only reads files in the project folder:
+    phasmo-state.json     current state (written by phasmo_reader.py)
+    phasmo-events.jsonl   events (written by phasmo_reader.py)
+    rounds.log            real ghost type per round (only for phasmo_ghost_secret)
+    phasmo-knowledge.md   game knowledge
 
-Registrierung (einmalig, fuer alle Sitzungen):
-    claude mcp add --scope user phasmo -- python <Pfad>\\phasmo_mcp.py
+Rule: Claude may know the ghost type but NEVER tells the player, not even when
+asked and not after the round.
+
+Register once for all sessions:
+    claude mcp add --scope user phasmo -- python <path>\\phasmo_mcp.py
 """
 
 from __future__ import annotations
@@ -23,90 +25,110 @@ import json
 import os
 import re
 import sys
+import time
 
 DIR = os.environ.get("PHASMO_DIR") or os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(DIR, "phasmo-state.json")
 EVENTS_FILE = os.path.join(DIR, "phasmo-events.jsonl")
-ROUND_LOG = os.path.join(DIR, "spike-runden.log")
-CHEAT_SHEET = os.environ.get("PHASMO_SPICKZETTEL") or os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "phasmo-spickzettel.md")
+ROUND_LOG = os.path.join(DIR, "rounds.log")
+KNOWLEDGE_FILE = os.environ.get("PHASMO_KNOWLEDGE") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "phasmo-knowledge.md")
 
 SERVER_NAME = "phasmo"
-SERVER_VERSION = "1.2.0"
+SERVER_VERSION = "1.4.0"
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
-STALE_AFTER = 5.0          # s: aelter -> Lesetool laeuft vermutlich nicht
-SPOILER_FIELDS = ("geist", "geist_zweittyp")
+STALE_AFTER = 5.0          # s: older -> the reader is probably not running
+SPOILER_FIELDS = ("ghost_type", "ghost_secondary_type")
+EVIDENCE = ("EMF", "DOTS", "UV", "Freezing", "Orb", "Writing", "Spirit Box")
+# Never hidden on Nightmare/Insanity (wiki, page Evidence)
+GUARANTEED = {"Deogen": "Spirit Box", "Moroi": "Spirit Box", "Goryo": "DOTS", "Hantu": "Freezing", "Obake": "UV"}
+ALIASES = {"mimic": "the mimic", "twins": "the twins"}
+
+COMPANION_CMD = '"{}" "{}"'.format(*(p.replace("\\", "/") for p in (
+    sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "phasmo_companion.py"))))
 
 INSTRUCTIONS = (
-    "Phasmophobia-Mitspieler fuer Solo-Runden. Antworte in der Sprache des Spielers. "
-    "Gib HINWEISE, keine Loesung: Der Spieler will den Geist selbst bestimmen. "
-    "DEN GEISTERTYP SAGST DU DEM SPIELER NIE, auch nicht auf Nachfrage, auch nicht nach der Runde: "
-    "nicht nennen, nicht umschreiben, keinen Tipp bestaetigen oder verneinen. Du darfst ihn "
-    "kennen (phasmo_geist_geheim) und daraus ableiten, welche Beweise und welches Verhalten zu "
-    "erwarten sind, um gezielte Hinweise zu geben (z. B. worauf zu achten ist oder was man auslegen "
-    "koennte). Spielwissen zu allen Geistern: phasmo_wissen. Fragt der Spieler nach der "
-    "Loesung, lehne freundlich ab und biete einen Hinweis zu Beobachtungen an. "
-    "phasmo_status und phasmo_ereignisse nur aufrufen, wenn der Spieler fragt oder eine Runde beginnt, "
-    "nicht dauernd abfragen. Wenn die Daten veraltet sind, laeuft das Lesetool nicht: "
-    "Der Spieler soll mitspieler-starten.cmd im Ordner des Tools doppelklicken (am besten schon in der Lobby, "
-    "die Klassensuche dauert etwa 30 s)."
+    "Phasmophobia companion for solo rounds. Answer in the player's language. "
+    "Give HINTS, not the solution: the player wants to identify the ghost. "
+    "NEVER TELL THE PLAYER THE GHOST TYPE, not even when asked or after the round: do not name or "
+    "paraphrase it, do not confirm or deny a guess. You may know it (phasmo_ghost_secret) to give fitting "
+    "hints. If asked for the solution, decline kindly and offer a hint. "
+    "Look up mechanics with phasmo_knowledge (ghost, topic or evidence) instead of using memory. "
+    "GIVE TIPS ON YOUR OWN: as soon as the player plays or wants to play, start the Monitor tool once "
+    "(load it via ToolSearch if needed) with timeout_ms 1800000 and the command " + COMPANION_CMD + " . "
+    "Each line is an occasion with status and an instruction (do). Reply with one or two short spoken "
+    "sentences, no lists, no further tools if the status is enough. If the monitor expires while the "
+    "player is still playing, restart it silently. If they want quiet, end it with TaskStop; for more or "
+    "fewer tips add --gap SECONDS (default 150). Base tips only on visible observations and the journal. Do "
+    "not steer so narrowly that the type follows, and never say whether a mark is right or wrong. "
+    "Without a Monitor tool, call phasmo_status only when asked or when a round starts. "
+    "If the data is stale the reader is not running: the player should start start-companion.cmd."
 )
 
 TOOLS = [
     {
         "name": "phasmo_status",
         "description": (
-            "Aktueller Spielstand aus der laufenden Phasmophobia-Runde, hoechstens 0,5 s alt: "
-            "Phase, Spielerzahl, Sanity, tot, Raum des Spielers und Temperatur, aktueller Raum und "
-            "Lieblingsraum des Geists, Geistername, ob gerade gejagt wird, ob kuerzlich ein Jagdversuch "
-            "war, Grundtempo des Geists, dazu der eigene Stand des Spielers im Journal: gefundene, ausgeschlossene und "
-            "offene Beweise sowie wie viele Geister danach noch moeglich sind. Enthaelt NIE den Geistertyp. Nur auf Frage des Spielers aufrufen."
+            "Current state of the running Phasmophobia round, at most 0.5 s old: phase, number of players, "
+            "sanity, dead, the player's room and its temperature, the ghost's current and favourite room, ghost "
+            "name, whether it is hunting, recent hunt attempt, base speed, and the player's own journal: found, "
+            "ruled out and open evidence and how many ghosts are still possible. NEVER contains the ghost type."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
-        "name": "phasmo_ereignisse",
+        "name": "phasmo_events",
         "description": (
-            "Was zuletzt im Spiel passiert ist (Jagd begonnen/beendet, Jagdversuch abgewehrt, "
-            "Sanity unter 50/25 %, Tod, Runde begonnen/beendet, Raumwechsel des Geists). "
-            "Neueste zuletzt. Enthaelt nie den Geistertyp."
+            "What happened recently (hunt started/ended, hunt attempt stopped, sanity below 50/25%, death, "
+            "round started/ended, ghost changed rooms). Newest last. Never contains the ghost type."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "seit_sekunden": {"type": "number", "description": "Zeitfenster rueckwaerts, Standard 300"},
-                "max": {"type": "integer", "description": "hoechstens so viele Ereignisse, Standard 20"},
+                "since_seconds": {"type": "number", "description": "look back this many seconds, default 300"},
+                "max": {"type": "integer", "description": "at most this many events, default 20"},
             },
             "additionalProperties": False,
         },
     },
     {
-        "name": "phasmo_geist_geheim",
+        "name": "phasmo_ghost_secret",
         "description": (
-            "GEHEIM, NUR FUER DICH: der echte Geistertyp der aktuellen bzw. letzten Runde. Der Spieler will ihn NIE "
-            "erfahren, auch nicht auf Nachfrage und nicht nach der Runde. Niemals nennen, umschreiben, als "
-            "Ausschluss andeuten oder einen Tipp des Spielers bestaetigen/verneinen. Nutze ihn (und die "
-            "mitgelieferten Beweise/Merkmale), um passende Hinweise zu geben, ohne den Typ zu verraten."
+            "SECRET, FOR YOU ONLY: the real ghost type of the current or last round. The player NEVER wants to "
+            "learn it, not even when asked and not after the round. Never name or paraphrase it, hint at it by "
+            "exclusion, or confirm/deny a guess. Use it and the details to give fitting hints without "
+            "revealing the type."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
-        "name": "phasmo_wissen",
+        "name": "phasmo_knowledge",
         "description": (
-            "Spielwissen: Spickzettel mit allen Geistern, ihren 3 Beweisen und Erkennungsmerkmalen "
-            "(aus Fan-Guides). Nutzen, um das Spiel zu verstehen und Fragen zu Mechaniken zu "
-            "beantworten. Optional auf einen Geist filtern."
+            "Game knowledge (Phasmophobia Wiki and patch notes). Without arguments: evidence table of all 30 "
+            "ghosts and the list of topics. With ghost: hunt threshold, speed, traits, tests, exclusions and "
+            "mix-ups. With topic: mechanics (hunts, speed, sanity, protective equipment ...). With "
+            "evidence/ruled_out: which ghosts still fit and what the next evidence would tell. "
+            "Contains nothing about the running round."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"geist": {"type": "string", "description": "nur diese Zeile, z. B. 'Mare'"}},
+            "properties": {
+                "ghost": {"type": "string", "description": "e.g. 'Mare'"},
+                "topic": {"type": "string", "description": "e.g. 'Hunts', 'Speed', 'Mix-ups'"},
+                "evidence": {"type": "array", "items": {"type": "string", "enum": list(EVIDENCE)},
+                            "description": "evidence found"},
+                "ruled_out": {"type": "array", "items": {"type": "string", "enum": list(EVIDENCE)},
+                                   "description": "evidence ruled out"},
+                "evidence_per_ghost": {"type": "integer", "minimum": 0, "maximum": 3,
+                                      "description": "3 up to Professional (default), 2 Nightmare, 1 Insanity"},
+            },
             "additionalProperties": False,
         },
     },
 ]
 
 # ---------------------------------------------------------------------------
-# Daten lesen
+# Read data
 
 
 def _age(iso: str | None) -> float | None:
@@ -118,29 +140,39 @@ def _age(iso: str | None) -> float | None:
         return None
 
 
+def _load_state() -> dict | None:
+    for _ in range(10):
+        try:
+            with open(STATE_FILE, encoding="utf-8") as f:
+                return json.load(f)
+        except PermissionError:         # Windows: the file is being replaced right now
+            time.sleep(0.02)
+        except (OSError, json.JSONDecodeError):
+            return None
+    return None
+
+
 def status() -> dict:
-    try:
-        with open(STATE_FILE, encoding="utf-8") as f:
-            st = json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return {"lesetool_laeuft": False,
-                "hinweis": "Keine Statusdatei. Der Spieler soll mitspieler-starten.cmd im Ordner des Tools starten."}
-    for k in SPOILER_FIELDS:            # auch im Modus "alles" nie ueber dieses Werkzeug
+    st = _load_state()
+    if st is None:
+        return {"reader_running": False,
+                "note": "No state file. The player should start start-companion.cmd in the tool's folder."}
+    for k in SPOILER_FIELDS:            # never through this tool, not even in mode "all"
         st.pop(k, None)
     st.pop("version", None)
-    age = _age(st.get("zeit"))
-    st["alter_sekunden"] = round(age, 1) if age is not None else None
+    age = _age(st.get("time"))
+    st["age_seconds"] = round(age, 1) if age is not None else None
     running = age is not None and age <= STALE_AFTER
-    st["lesetool_laeuft"] = running
+    st["reader_running"] = running
     if not running:
-        st["hinweis"] = ("Daten veraltet: Das Lesetool laeuft nicht oder sucht gerade Klassen. "
-                         "Der Spieler soll mitspieler-starten.cmd starten bzw. 30 s warten.")
-    if st.get("phase") == "falsche Spielversion":
-        st["hinweis"] = "Spielupdate erkannt: Offsets muessen neu gemessen werden (siehe README, Abschnitt Spielupdate)."
+        st["note"] = ("Stale data: the reader is not running or is searching for classes. "
+                      "Start start-companion.cmd or wait 30 s.")
+    if st.get("phase") == "Wrong game version":
+        st["note"] = "Game update detected: the offsets have to be measured again (see README, After a game update)."
     return st
 
 
-def ereignisse(seit_sekunden: float = 300, max_: int = 20) -> dict:
+def recent_events(since_seconds: float = 300, max_: int = 20) -> dict:
     out = []
     try:
         with open(EVENTS_FILE, encoding="utf-8") as f:
@@ -152,66 +184,158 @@ def ereignisse(seit_sekunden: float = 300, max_: int = 20) -> dict:
             e = json.loads(line)
         except json.JSONDecodeError:
             continue
-        age = _age(e.get("zeit"))
-        if age is None or age > seit_sekunden:
+        age = _age(e.get("time"))
+        if age is None or age > since_seconds:
             continue
-        out.append({"zeit": e.get("zeit"), "vor_sekunden": round(age), "typ": e.get("typ"),
+        out.append({"time": e.get("time"), "seconds_ago": round(age), "type": e.get("type"),
                     "text": e.get("text")})
     out = out[-max(1, int(max_)):]
-    return {"ereignisse": out, "anzahl": len(out), "zeitfenster_sekunden": seit_sekunden}
+    return {"events": out, "count": len(out), "window_seconds": since_seconds}
+
+
+def _sheet() -> str:
+    try:
+        with open(KNOWLEDGE_FILE, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
 
 
 def cheat_rows() -> dict:
-    """Geistername -> {"beweise", "merkmal"} aus der Spickzettel-Tabelle."""
+    """Ghost name -> {"evidence", "tell"} from the evidence table."""
     rows = {}
-    try:
-        with open(CHEAT_SHEET, encoding="utf-8") as f:
-            for line in f:
-                cells = [c.strip() for c in line.strip().strip("|").split("|")]
-                if len(cells) == 3 and cells[0] not in ("Geist", "---", ""):
-                    rows[cells[0]] = {"beweise": cells[1], "merkmal": cells[2]}
-    except OSError:
-        pass
+    for line in _sheet().splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) == 3 and cells[0] not in ("Ghost", "---", ""):
+            rows[cells[0]] = {"evidence": cells[1], "tell": cells[2]}
     return rows
 
 
-def wissen(geist_name: str | None = None) -> dict:
-    try:
-        with open(CHEAT_SHEET, encoding="utf-8") as f:
-            text = f.read()
-    except OSError:
-        return {"fehler": f"Spickzettel fehlt: {CHEAT_SHEET}"}
-    if geist_name:
+def sections(prefix: str) -> dict:
+    """Heading -> text of all sections whose line starts with prefix."""
+    out, name = {}, None
+    for line in _sheet().splitlines():
+        if line.startswith(prefix):
+            name = line[len(prefix):].strip()
+            out[name] = []
+        elif line.startswith("#"):
+            name = None
+        elif name and line.strip():
+            out[name].append(line)
+    return {k: "\n".join(v) for k, v in out.items()}
+
+
+def ghost_details() -> dict:
+    return sections("### ")
+
+
+def topics() -> dict:
+    return sections("## Topic: ")
+
+
+def evidence_sets() -> dict:
+    """Ghost name -> set of its 3 real pieces of evidence (The Mimic's fake orb does not count)."""
+    return {g: {e.strip() for e in r["evidence"].split("(")[0].split(",")} for g, r in cheat_rows().items()}
+
+
+def _find(name: str, names) -> str | None:
+    key = name.strip().lower()
+    key = ALIASES.get(key, key)
+    return next((n for n in names if n.lower() == key), None)
+
+
+def _fits(ghost: str, ev: set, found: set, ruled_out: set, shown: int) -> bool:
+    if not found <= ev or len(found) > shown or len(ruled_out & ev) > 3 - shown:
+        return False
+    sure = GUARANTEED.get(ghost) if shown else None
+    if sure and (sure in ruled_out or (len(found) == shown and sure not in found)):
+        return False
+    return True
+
+
+def matching_ghosts(found, ruled_out=(), shown: int = 3) -> dict:
+    """Which ghosts fit the marks, calculated like the journal, plus the special case of The Mimic."""
+    found, ruled_out = set(found), set(ruled_out)
+    unknown = sorted((found | ruled_out) - set(EVIDENCE))
+    if unknown:
+        return {"error": f"Unknown evidence: {', '.join(unknown)}. Allowed: {', '.join(EVIDENCE)}"}
+    if found & ruled_out:
+        return {"error": f"Found and ruled out at the same time: {', '.join(sorted(found & ruled_out))}"}
+    if not 0 <= shown <= 3:
+        return {"error": "evidence_per_ghost must be between 0 and 3."}
+    sets = evidence_sets()
+
+    def fit(f, r):
+        return [g for g, ev in sets.items() if _fits(g, ev, f, r, shown)]
+
+    left = fit(found, ruled_out)
+    out = {"matching_ghosts": {g: cheat_rows()[g] for g in left}, "count": len(left),
+           "next_evidence": {e: {"count_if_found": len(fit(found | {e}, ruled_out)),
+                                    "count_if_ruled_out": len(fit(found, ruled_out | {e}))}
+                                for e in EVIDENCE if e not in found | ruled_out}}
+    # The Mimic always shows orbs, but the journal drops it once Orb is ticked.
+    mimic = sets.get("The Mimic")
+    if mimic and "Orb" in found and _fits("The Mimic", mimic, found - {"Orb"}, ruled_out, shown):
+        out["mimic"] = "Still possible although the journal drops it: its orbs come on top."
+    elif "The Mimic" in left and "Orb" in ruled_out:
+        out["mimic"] = "If orbs are certainly ruled out, so is The Mimic, because it always shows them."
+    return out
+
+
+def knowledge(ghost: str | None = None, topic: str | None = None, evidence=None,
+              ruled_out=None, evidence_per_ghost: int = 3) -> dict:
+    text = _sheet()
+    if not text:
+        return {"error": f"Knowledge file is missing: {KNOWLEDGE_FILE}"}
+    out = {}
+    if ghost:
         rows = cheat_rows()
-        hit = {k: v for k, v in rows.items() if k.lower() == geist_name.strip().lower()}
-        return {"geist": hit or None, "hinweis": None if hit else "Kein Eintrag, Schreibweise wie im Spickzettel."}
-    return {"spickzettel": text}
+        hit = _find(ghost, rows)
+        if hit:
+            out["ghost"] = {hit: dict(rows[hit], details=ghost_details().get(hit))}
+        else:
+            out.update(ghost=None, note="No entry. Known: " + ", ".join(rows))
+    if topic:
+        all_topics = topics()
+        hit = _find(topic, all_topics) or next((t for t in all_topics if topic.strip().lower() in t.lower()), None)
+        if hit:
+            out["topic"] = {hit: all_topics[hit]}
+        else:
+            out.update(topic=None, topics=list(all_topics))
+    if evidence or ruled_out:
+        out["analysis"] = matching_ghosts(evidence or (), ruled_out or (), evidence_per_ghost)
+    if not out:
+        out = {"overview": text.split("## Ghosts in detail")[0].strip(), "topics": list(topics()),
+               "note": "Get details with ghost, topic or evidence."}
+    return out
 
 
-GEHEIM_REGEL = ("GEHEIM: Dem Spieler diesen Typ nie sagen, nicht umschreiben, keinen Tipp bestaetigen oder "
-                "verneinen, auch nicht auf Nachfrage oder nach der Runde.")
+SECRET_RULE = ("SECRET: never tell the player this type, do not paraphrase it, do not confirm or deny a guess, "
+               "not even when asked or after the round.")
 
 
-def geist() -> dict:
+def ghost_secret() -> dict:
     try:
         with open(ROUND_LOG, encoding="utf-8") as f:
             lines = [x for x in f.read().splitlines() if x.strip()]
     except OSError:
         lines = []
     if not lines:
-        return {"regel": GEHEIM_REGEL, "geist": None, "hinweis": "Noch keine Runde mitgelesen."}
+        return {"rule": SECRET_RULE, "ghost_type": None, "note": "No round recorded yet."}
     last = lines[-1]
-    m = re.match(r"(\S+ \S+)\s+Typ=(\S+)\s+Name=(.*?)\s+Lieblingsraum=(.*)$", last)
+    m = re.match(r"(\S+ \S+)\s+Type=(.+?)\s{2,}Name=(.*?)\s{2,}Room=(.*)$", last)
     if not m:
-        return {"regel": GEHEIM_REGEL, "roh": last}
-    when, typ, name, room = m.groups()
-    main_type = typ.split("/")[0]
-    return {"regel": GEHEIM_REGEL, "geist": main_type, "zweittyp": typ.split("/")[1] if "/" in typ else None,
-            "geistername": name, "lieblingsraum": room, "erfasst": when,
-            "laut_spickzettel": cheat_rows().get(main_type)}
+        return {"rule": SECRET_RULE, "raw": last}
+    when, kind, name, room = m.groups()
+    main_type = kind.split("/")[0]
+    return {"rule": SECRET_RULE, "ghost_type": main_type, "secondary_type": kind.split("/")[1] if "/" in kind else None,
+            "ghost_name": name, "favourite_room": room, "recorded": when,
+            "knowledge": dict(cheat_rows().get(main_type) or {}, details=ghost_details().get(main_type))}
 
 # ---------------------------------------------------------------------------
-# JSON-RPC ueber stdio (eine JSON-Nachricht pro Zeile)
+# JSON-RPC over stdio (one JSON message per line)
 
 
 def text_result(obj: dict, is_error: bool = False) -> dict:
@@ -223,7 +347,7 @@ def handle(msg: dict) -> dict | None:
     method = msg.get("method")
     mid = msg.get("id")
     params = msg.get("params") or {}
-    if mid is None:                     # Benachrichtigung, keine Antwort
+    if mid is None:                     # notification, no reply
         return None
     if method == "initialize":
         requested = params.get("protocolVersion")
@@ -241,18 +365,19 @@ def handle(msg: dict) -> dict | None:
         try:
             if name == "phasmo_status":
                 result = text_result(status())
-            elif name == "phasmo_ereignisse":
-                result = text_result(ereignisse(float(args.get("seit_sekunden", 300)), int(args.get("max", 20))))
-            elif name == "phasmo_geist_geheim":
-                result = text_result(geist())
-            elif name == "phasmo_wissen":
-                result = text_result(wissen(args.get("geist")))
+            elif name == "phasmo_events":
+                result = text_result(recent_events(float(args.get("since_seconds", 300)), int(args.get("max", 20))))
+            elif name == "phasmo_ghost_secret":
+                result = text_result(ghost_secret())
+            elif name == "phasmo_knowledge":
+                result = text_result(knowledge(args.get("ghost"), args.get("topic"), args.get("evidence"),
+                                            args.get("ruled_out"), int(args.get("evidence_per_ghost", 3))))
             else:
-                return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Unbekanntes Werkzeug: {name}"}}
-        except Exception as exc:        # Werkzeugfehler als Ergebnis, nicht als Absturz
-            result = text_result({"fehler": str(exc)}, is_error=True)
+                return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Unknown tool: {name}"}}
+        except Exception as exc:        # tool errors become a result, not a crash
+            result = text_result({"error": str(exc)}, is_error=True)
     else:
-        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Methode unbekannt: {method}"}}
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Unknown method: {method}"}}
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
 

@@ -1,6 +1,5 @@
-# Laufzeit-Ausgaben (enthalten Geistertyp-Spoiler und Speicheradressen)
-spike-runden.log
-spike-verlauf*.txt
+# Runtime output (contains ghost type spoilers and memory addresses)
+rounds.log
 offsets-dump.txt
 phasmo-state.json
 phasmo-events.jsonl
@@ -10,4 +9,3 @@ __pycache__/
 *.pyc
 .venv/
 *.tmp
-

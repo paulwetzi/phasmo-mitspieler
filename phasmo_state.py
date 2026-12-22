@@ -1,12 +1,11 @@
-"""Statusdatei und Ereignisse fuer den Mitspieler.
+"""State file and events for the companion.
 
-Reine Logik ohne Zugriff auf das Spiel: bekommt die gelesenen Werte als dict
-vom Lesetool, baut daraus phasmo-state.json und erkennt Ereignisse
-(Jagd, Sanity-Schwellen, Tod, Runde) fuer phasmo-events.jsonl.
+Pure logic without access to the game: gets the values as a dict from the reader,
+builds phasmo-state.json from them and detects events (hunt, sanity thresholds,
+death, round) for phasmo-events.jsonl.
 
-Der Geistertyp steht NUR im Modus "alles" in der Statusdatei und NIE in einem
-Ereignis. Ereignistexte sind fertige deutsche Saetze, die die Sprachsitzung
-vorlesen kann.
+The ghost type is ONLY in the state file in mode "all" and NEVER in an event.
+Event texts are complete sentences that a voice session can read out.
 """
 
 from __future__ import annotations
@@ -14,71 +13,79 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(HERE, "phasmo-state.json")
 EVENTS_FILE = os.path.join(HERE, "phasmo-events.jsonl")
 
-MODES = ("hinweise", "alles")
-TYPE_FIELDS = ("geist", "geist_zweittyp")      # nur im Modus "alles"
+MODES = ("hints", "all")
+TYPE_FIELDS = ("ghost_type", "ghost_secondary_type")      # only in mode "all"
 
 EVENT_TEXT = {
-    "runde_start": "Runde läuft. Ich lese mit.",
-    "runde_ende": "Runde vorbei.",
-    "jagd_start": "Jagd! Versteck dich!",
-    "jagd_ende": "Jagd vorbei.",
-    "jagd_verhindert": "Der Geist wollte jagen, wurde aber gestoppt.",
-    "sanity_50": "Deine Sanity ist unter fünfzig Prozent.",
-    "sanity_25": "Deine Sanity ist unter fünfundzwanzig Prozent.",
-    "tot": "Du bist tot.",
-    "geist_raumwechsel": "Der Geist ist jetzt in: {raum}.",
+    "round_start": "The round has started. I am reading along.",
+    "round_end": "The round is over.",
+    "hunt_start": "Hunt! Hide!",
+    "hunt_end": "The hunt is over.",
+    "hunt_prevented": "The ghost tried to hunt but was stopped.",
+    "sanity_50": "Your sanity is below fifty percent.",
+    "sanity_25": "Your sanity is below twenty-five percent.",
+    "death": "You are dead.",
+    "ghost_room_change": "The ghost is now in: {room}.",
 }
 
-PREVENTED_WINDOW = 2.0   # s: Jagdversuch ohne Jagd so lange -> "verhindert"
-ROOM_STABLE = 3.0        # s: neuer Geisterraum muss so lange gleich bleiben
+WRITE_TRIES = 30
+PREVENTED_WINDOW = 2.0   # s: attempt without a hunt for this long -> "prevented"
+ROOM_STABLE = 3.0        # s: a new ghost room must stay the same for this long
 
 
 def now_iso() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
-def build_state(s: dict | None, modus: str, *, gesperrt: bool = False, problems=(),
+def build_state(s: dict | None, mode: str, *, locked: bool = False, problems=(),
                 version: dict | None = None, phase: str | None = None) -> dict:
-    """Statusdatei-Inhalt. Nicht verfuegbare Felder sind None (-> null)."""
-    assert modus in MODES
+    """Content of the state file. Unavailable fields are None (-> null)."""
+    assert mode in MODES
     out = {
-        "zeit": now_iso(), "modus": modus, "gesperrt": gesperrt,
-        "phase": phase, "spieler": None, "sanity": None, "tot": None,
-        "spielerraum": None, "temperatur": None,
-        "geisterraum": None, "lieblingsraum": None, "geist_name": None,
-        "jagt": None, "jagdversuch_kuerzlich": None, "tempo": None,
+        "time": now_iso(), "mode": mode, "locked": locked,
+        "phase": phase, "players": None, "sanity": None, "dead": None,
+        "player_room": None, "temperature": None,
+        "ghost_room": None, "favourite_room": None, "ghost_name": None,
+        "hunting": None, "recent_hunt_attempt": None, "speed": None,
         "journal": None,
-        "geist": None, "geist_zweittyp": None,
-        "version": version, "probleme": list(problems),
+        "ghost_type": None, "ghost_secondary_type": None,
+        "version": version, "problems": list(problems),
     }
     if s is None:
         return out
-    out["spieler"] = s.get("spieler")
-    if gesperrt:                                   # mehr als 1 Spieler: nichts preisgeben
-        out["phase"] = "gesperrt (nicht solo)"
+    out["players"] = s.get("players")
+    if locked:                                   # more than 1 player: reveal nothing
+        out["phase"] = "Locked (not solo)"
         return out
     out["phase"] = s.get("phase")
-    for key in ("sanity", "tot", "spielerraum", "temperatur", "geisterraum",
-                "lieblingsraum", "geist_name", "jagt", "tempo", "journal"):
+    for key in ("sanity", "dead", "player_room", "temperature", "ghost_room",
+                "favourite_room", "ghost_name", "hunting", "speed", "journal"):
         out[key] = s.get(key)
-    out["jagdversuch_kuerzlich"] = s.get("kuerzlich_gejagt")
-    if modus == "alles":
+    out["recent_hunt_attempt"] = s.get("hunted_recently")
+    if mode == "all":
         for key in TYPE_FIELDS:
             out[key] = s.get(key)
     return out
 
 
-def write_state(state: dict, path: str = STATE_FILE) -> None:
-    """Atomar schreiben, damit ein Leser nie eine halbe Datei sieht."""
+def write_state(state: dict, path: str = STATE_FILE) -> bool:
+    """Write atomically so a reader never sees half a file."""
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    for _ in range(WRITE_TRIES):
+        try:
+            os.replace(tmp, path)
+            return True
+        except PermissionError:    # Windows: a reader has the file open right now
+            time.sleep(0.01)
+    return False                   # the next reading follows in 0.5 s
 
 
 def append_events(events: list[dict], path: str = EVENTS_FILE) -> None:
@@ -89,13 +96,13 @@ def append_events(events: list[dict], path: str = EVENTS_FILE) -> None:
             f.write(json.dumps(e, ensure_ascii=False) + "\n")
 
 
-def event(typ: str, t: float, **data) -> dict:
-    text = EVENT_TEXT[typ].format(**data)
-    return {"zeit": now_iso(), "t": round(t, 2), "typ": typ, "text": text, **data}
+def event(kind: str, t: float, **data) -> dict:
+    text = EVENT_TEXT[kind].format(**data)
+    return {"time": now_iso(), "t": round(t, 2), "type": kind, "text": text, **data}
 
 
 class EventDetector:
-    """Vergleicht aufeinanderfolgende Lesungen und meldet Aenderungen."""
+    """Compares consecutive readings and reports changes."""
 
     def __init__(self):
         self.prev: dict = {}
@@ -107,26 +114,26 @@ class EventDetector:
     def update(self, s: dict, t: float) -> list[dict]:
         out: list[dict] = []
         p = self.prev
-        in_round = s.get("phase") == "Auftrag"
-        was_round = p.get("phase") == "Auftrag"
+        in_round = s.get("phase") == "Contract"
+        was_round = p.get("phase") == "Contract"
 
         if in_round and not was_round:
             self.sanity_fired.clear()
             self.pending_attempt = None
             self.room_candidate = None
-            self.announced_room = s.get("geisterraum")
-            out.append(event("runde_start", t))
+            self.announced_room = s.get("ghost_room")
+            out.append(event("round_start", t))
         if was_round and not in_round:
-            out.append(event("runde_ende", t))
+            out.append(event("round_end", t))
 
         if in_round:
-            hunt, prev_hunt = s.get("jagt"), p.get("jagt") if was_round else None
-            attempt, prev_attempt = s.get("kuerzlich_gejagt"), p.get("kuerzlich_gejagt") if was_round else None
+            hunt, prev_hunt = s.get("hunting"), p.get("hunting") if was_round else None
+            attempt, prev_attempt = s.get("hunted_recently"), p.get("hunted_recently") if was_round else None
             if hunt and not prev_hunt:
                 self.pending_attempt = None
-                out.append(event("jagd_start", t))
+                out.append(event("hunt_start", t))
             if prev_hunt and hunt is False:
-                out.append(event("jagd_ende", t))
+                out.append(event("hunt_end", t))
             if attempt and not prev_attempt and not hunt:
                 self.pending_attempt = t
             if self.pending_attempt is not None:
@@ -134,7 +141,7 @@ class EventDetector:
                     self.pending_attempt = None
                 elif t - self.pending_attempt >= PREVENTED_WINDOW:
                     self.pending_attempt = None
-                    out.append(event("jagd_verhindert", t))
+                    out.append(event("hunt_prevented", t))
 
             sanity = s.get("sanity")
             if sanity is not None:
@@ -143,19 +150,19 @@ class EventDetector:
                         self.sanity_fired.add(limit)
                         out.append(event(f"sanity_{limit}", t, sanity=sanity))
 
-            room = s.get("geisterraum")
+            room = s.get("ghost_room")
             if room and room != self.announced_room:
                 if self.room_candidate is None or self.room_candidate[0] != room:
                     self.room_candidate = (room, t)
                 elif t - self.room_candidate[1] >= ROOM_STABLE:
                     self.announced_room = room
                     self.room_candidate = None
-                    out.append(event("geist_raumwechsel", t, raum=room))
+                    out.append(event("ghost_room_change", t, room=room))
             elif room == self.announced_room:
                 self.room_candidate = None
 
-        if s.get("tot") and p.get("tot") is False:
-            out.append(event("tot", t))
+        if s.get("dead") and p.get("dead") is False:
+            out.append(event("death", t))
 
         self.prev = dict(s)
         return out

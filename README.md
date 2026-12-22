@@ -1,82 +1,89 @@
-# Phasmo-Mitspieler
+# Phasmo Companion
 
-> **English summary:** An external, strictly read-only memory reader for Phasmophobia (Steam, Windows). It writes the current state of a **solo** round to a local file and exposes it through an MCP server, so that Claude can act as a co-player who gives hints and never reveals the ghost type. No injection, no hooks, no writes, no input, no network. It outputs nothing when more than one player is in the lobby. It only works with game version 0.21.1.0. Docs, code comments and output are in German.
+A companion for solo rounds in Phasmophobia (Steam, Windows). A small program reads game values **from the outside and read-only**. Claude gets them through an MCP server and gives you **hints, never the solution**: it speaks up on its own when something happens, and you can ask things like "What should I try next?" or "Where is the ghost right now?".
 
-Ein Mitspieler für Solo-Runden in Phasmophobia: Ein kleines Programm liest Spielwerte **von außen und nur lesend** aus. Claude kann sie über einen MCP-Server abfragen und gibt dir **Hinweise, keine Lösung**. Du fragst zum Beispiel „Was soll ich als Nächstes probieren?“ oder „Wo ist der Geist gerade?“.
+## Please read first
 
-## Bitte vorher lesen
+- **Risk:** The game's rules forbid mods and similar tools. Even a read-only tool may count as cheating and lead to a ban. Whether you accept that is your decision.
+- **Solo only.** With more than one player the tool outputs nothing. Please keep it that way.
+- **One game version only:** Steam build **27442193** (0.21.1.0). With any other version it exits instead of showing wrong values. After an update somebody has to measure again, see [After a game update](#after-a-game-update).
+- **No warranty.** This is an unofficial hobby project and not affiliated with Kinetic Games.
 
-- **Risiko:** Die Spielregeln verbieten Mods und ähnliche Hilfsmittel. Auch ein reines Lesetool kann als Cheat gelten und zu einem Bann führen. Ob du das eingehst, entscheidest du selbst.
-- **Nur Solo.** Bei mehr als einem Spieler gibt das Tool nichts aus. Bitte lass das so.
-- **Nur eine Spielversion:** Steam-Build **27442193** (0.21.1.0). Bei jeder anderen Version beendet es sich, statt falsche Werte zu liefern. Nach einem Update muss jemand neu messen, siehe [Spielupdate](#spielupdate).
-- **Ohne Gewähr.** Dies ist ein inoffizielles Hobbyprojekt ohne Verbindung zu Kinetic Games.
+## What it does not do
 
-## Was es nicht tut
+It injects nothing, sets no hooks, does not write to memory, simulates no input, puts nothing into the game folder, does not start the game and opens no network connection. The process is only opened with `PROCESS_VM_READ | PROCESS_QUERY_INFORMATION`. `test_readonly.py` checks that.
 
-Es injiziert nichts, setzt keine Hooks, schreibt nicht in den Speicher, simuliert keine Eingaben, legt nichts im Spielordner ab, startet das Spiel nicht und baut keine Netzwerkverbindung auf. Der Prozess wird nur mit `PROCESS_VM_READ | PROCESS_QUERY_INFORMATION` geöffnet. `test_readonly.py` prüft das.
+If you use the data with Claude, it goes to Claude like any other chat content.
 
-Wenn du die Daten über Claude abfragst, gehen sie wie jeder andere Chatinhalt an Claude.
+## Setup
 
-## Einrichten
+You need Windows, Python 3.10 or newer (64-bit) and Phasmophobia on Steam. No further packages.
 
-Du brauchst Windows, Python ab 3.10 (64 Bit) und Phasmophobia über Steam. Weitere Pakete sind nicht nötig.
-
-1. Repo herunterladen oder klonen.
-2. Für Claude Code den MCP-Server einmalig registrieren (Pfad anpassen):
+1. Download or clone this repo.
+2. Register the MCP server once for Claude Code (adjust the path):
    ```powershell
-   claude mcp add --scope user phasmo -- python C:\Pfad\zu\phasmo-mitspieler\phasmo_mcp.py
+   claude mcp add --scope user phasmo -- python C:\path\to\phasmo_mcp.py
    ```
-3. Claude Code neu starten.
+3. Restart Claude Code.
 
-## Benutzen
+## Usage
 
-1. Phasmophobia starten und in die Solo-Lobby gehen.
-2. **`mitspieler-starten.cmd`** doppelklicken. Beim Start sucht das Tool etwa 30 Sekunden lang die Klassen im Speicher, danach erkennt es jede Runde sofort.
-3. Runde spielen und Claude fragen.
+1. Start Phasmophobia and go to the solo lobby.
+2. Double-click **`start-companion.cmd`**. At first the tool searches the game's memory for about 30 seconds, after that it recognises every round immediately.
+3. Tell Claude that you are playing. It then gives tips on its own.
 
-Zum Beenden das Fenster schließen oder **Strg+C** drücken.
+To stop, close the window or press **Ctrl+C**.
 
-## MCP-Werkzeuge
+## Tips without asking
 
-| Werkzeug | Liefert |
+Claude Code can start `phasmo_companion.py` with its Monitor tool. The program only reads the files written by the reader and wakes Claude when there is an occasion: round start and end, hunt, prevented hunt, a new mark in your journal, sanity below 50% and 25%, death. If nothing happens for 150 seconds, a tip is due. In between it uses nothing.
+
+- Tell Claude "more often", "less often" or "be quiet" and it adjusts (`--gap SECONDS`) or stops.
+- The companion never outputs the ghost type.
+- This needs a Claude Code session with the Monitor tool. Without it you can still ask.
+
+## MCP tools
+
+| Tool | Returns |
 | --- | --- |
-| `phasmo_status` | Phase, Sanity, Tod, dein Raum und dessen Temperatur, Geisterraum, Lieblingsraum, Geistername, Jagd, Tempo und deine Häkchen im Journal. **Nie** den Geistertyp. |
-| `phasmo_ereignisse` | was zuletzt passiert ist: Jagd, abgewehrter Jagdversuch, Sanity unter 50 % und 25 %, Tod, Raumwechsel, Rundenbeginn und -ende |
-| `phasmo_geist_geheim` | den Geistertyp, nur für Claude, damit die Hinweise stimmen. Claude ist angewiesen, ihn nie zu nennen. |
-| `phasmo_wissen` | den [Spickzettel](phasmo-spickzettel.md) mit allen 30 Geistern, ihren Beweisen und Merkmalen |
+| `phasmo_status` | phase, sanity, death, your room and its temperature, ghost room, favourite room, ghost name, hunt, speed and the marks in your journal. **Never** the ghost type. |
+| `phasmo_events` | what happened recently: hunt, prevented hunt, sanity below 50% and 25%, death, room changes, round start and end |
+| `phasmo_ghost_secret` | the ghost type, for Claude only, so that the hints are right. Claude is instructed never to tell you. |
+| `phasmo_knowledge` | the [game knowledge](phasmo-knowledge.md): overview, one ghost in detail, a topic (hunts, speed, sanity, mix-ups ...) or which ghosts still fit your evidence |
 
-Der MCP-Server greift nicht auf das Spiel zu. Er liest nur die Dateien, die das Lesetool schreibt.
+The MCP server does not touch the game. It only reads the files written by the reader.
 
-**Spoiler:** `phasmo_geist_geheim` und die lokale Datei `spike-runden.log` enthalten den echten Typ. Schau dort nicht hinein, wenn du selbst rätseln willst.
+**Spoilers:** `phasmo_ghost_secret` and the local file `rounds.log` contain the real type. Do not look there if you want to solve it yourself.
 
-## Ohne Claude
+## Without Claude
 
-Die Werte stehen auch in `phasmo-state.json` (alle 0,5 Sekunden neu) und `phasmo-events.jsonl`. Der Geistertyp ist dort im Standard ausgeblendet, `python phasmo_reader.py --alles` zeigt ihn.
+The values are also in `phasmo-state.json` (updated every 0.5 seconds) and `phasmo-events.jsonl`. The ghost type is hidden there by default, `python phasmo_reader.py --all` shows it.
 
-## Getestet
+## Tested
 
-- Geistertyp in 5 von 5 Solo-Runden richtig (Version 0.21.0.1).
-- Auf 0.21.1.0 live geprüft: Sanity, Räume, Jagd, Tod und alle sieben Beweise im Journal.
-- Bekannt: Ein Tod wurde einmal nicht erkannt, die Ursache ist offen.
+- Ghost type correct in 5 of 5 solo rounds (version 0.21.0.1).
+- Checked live on 0.21.1.0: sanity, rooms, hunt, death and all seven pieces of evidence in the journal.
+- Known: one death was not detected, the cause is unknown.
+- The evidence table was compared with the game's journal. Thresholds, speeds and chances come from the wiki and were not measured.
 
-Tests ohne Spiel:
+Tests without the game:
 
 ```powershell
-python -m unittest test_readonly test_events test_mcp
+python -m unittest test_readonly test_events test_mcp test_companion
 ```
 
-## Spielupdate
+## After a game update
 
-Nach einem Update können sich die Offsets verschieben. So misst du neu:
+An update can shift the offsets. To measure again:
 
-1. Solo-Runde starten.
-2. `python phasmo_reader.py --einmal --dump --ohne-versionssperre` ausführen. Jede Zeile „Offset-Prüfung“ zeigt ein verschobenes Zeigerfeld.
-3. In `offsets-dump.txt` stehen die Zeigerfelder mit dem Klassennamen ihres Ziels. Daraus lassen sich neue Offsets ablesen.
-4. Sanity, Jagd, Tod und Journal im Spiel vergleichen. Ihre Felder verrutschen, ohne dass das Tool es merkt.
-5. In `phasmo_reader.py` die Tabelle `OFF` und die `EXPECTED_…`-Werte anpassen.
+1. Start a solo round.
+2. Run `python phasmo_reader.py --once --dump --ignore-version`. Every "Offset check" line shows a pointer field that moved.
+3. `offsets-dump.txt` lists the pointer fields with the class name of their target. New offsets can be read from it.
+4. Compare sanity, hunt, death and journal with the game. These fields can move without the tool noticing.
+5. Adjust the `OFF` table and the `EXPECTED_...` values in `phasmo_reader.py`.
 
-## Quellen und Lizenz
+## Sources and licence
 
-Ausgangspunkt für die Klassen und Offsets waren [PhasmoSDK](https://github.com/0xcds4r/PhasmoSDK) und [PhasmoHook-Rewind](https://github.com/0xcds4r/PhasmoHook-Rewind) von 0xcds4r, beide GPL-3.0. Die Offsets wurden für die oben genannte Version nachgemessen und korrigiert. Die Quellen des Spickzettels stehen in der Datei selbst.
+The classes and offsets started from [PhasmoSDK](https://github.com/0xcds4r/PhasmoSDK) and [PhasmoHook-Rewind](https://github.com/0xcds4r/PhasmoHook-Rewind) by 0xcds4r, both GPL-3.0. The offsets were re-measured and corrected for the version named above. The sources of the game knowledge are listed in that file.
 
-Lizenz: [GPL-3.0](LICENSE), oder nach deiner Wahl jede spätere Version.
+Licence: [GPL-3.0](LICENSE), or at your option any later version.

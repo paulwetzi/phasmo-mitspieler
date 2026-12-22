@@ -1,6 +1,6 @@
-"""Tests fuer den MCP-Server: Protokoll ueber stdio und Spoilerschutz.
+"""Tests for the MCP server: protocol over stdio and spoiler protection.
 
-Start: python -m unittest test_mcp -v
+Run: python -m unittest test_mcp -v
 """
 
 import datetime as dt
@@ -23,17 +23,17 @@ class McpTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
-        state = {"zeit": now(), "modus": "alles", "phase": "Auftrag", "spieler": 1, "sanity": 64,
-                 "jagt": False, "geist": "Kormos", "geist_zweittyp": None, "lieblingsraum": "Cooler Room",
+        state = {"time": now(), "mode": "all", "phase": "Contract", "players": 1, "sanity": 64,
+                 "hunting": False, "ghost_type": "Kormos", "ghost_secondary_type": None, "favourite_room": "Cooler Room",
                  "version": {"build": "x"}}
         with open(os.path.join(d, "phasmo-state.json"), "w", encoding="utf-8") as f:
             json.dump(state, f)
         with open(os.path.join(d, "phasmo-events.jsonl"), "w", encoding="utf-8") as f:
-            f.write(json.dumps({"zeit": now(1000), "typ": "runde_start", "text": "alt"}) + "\n")
-            f.write(json.dumps({"zeit": now(30), "typ": "jagd_start", "text": "Jagd! Versteck dich!"}) + "\n")
-            f.write(json.dumps({"zeit": now(20), "typ": "jagd_ende", "text": "Jagd vorbei."}) + "\n")
-        with open(os.path.join(d, "spike-runden.log"), "w", encoding="utf-8") as f:
-            f.write("2026-12-15 12:57  Typ=Kormos  Name=Eric Barber  Lieblingsraum=Cooler Room\n")
+            f.write(json.dumps({"time": now(1000), "type": "round_start", "text": "old"}) + "\n")
+            f.write(json.dumps({"time": now(30), "type": "hunt_start", "text": "Hunt! Hide!"}) + "\n")
+            f.write(json.dumps({"time": now(20), "type": "hunt_end", "text": "The hunt is over."}) + "\n")
+        with open(os.path.join(d, "rounds.log"), "w", encoding="utf-8") as f:
+            f.write("2026-12-15 12:57  Type=Kormos  Name=Eric Barber  Room=Cooler Room\n")
         env = dict(os.environ, PHASMO_DIR=d)
         self.p = subprocess.Popen([sys.executable, SERVER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   env=env)
@@ -69,43 +69,81 @@ class McpTest(unittest.TestCase):
         self.assertIn("tools", r["result"]["capabilities"])
         self.rpc("notifications/initialized", notify=True)
         names = [t["name"] for t in self.rpc("tools/list")["result"]["tools"]]
-        self.assertEqual(names, ["phasmo_status", "phasmo_ereignisse", "phasmo_geist_geheim", "phasmo_wissen"])
-        self.assertIn("NIE", r["result"]["instructions"])
+        self.assertEqual(names, ["phasmo_status", "phasmo_events", "phasmo_ghost_secret", "phasmo_knowledge"])
+        self.assertIn("NEVER", r["result"]["instructions"])
         self.assertEqual(self.rpc("ping")["result"], {})
-        self.assertEqual(self.rpc("gibtsnicht")["error"]["code"], -32601)
+        self.assertEqual(self.rpc("nosuchmethod")["error"]["code"], -32601)
 
     def test_status_never_contains_type(self):
         st = self.call("phasmo_status")
         self.assertEqual(st["sanity"], 64)
-        self.assertTrue(st["lesetool_laeuft"])
+        self.assertTrue(st["reader_running"])
         self.assertNotIn("Kormos", json.dumps(st))
-        self.assertNotIn("geist", st)
+        self.assertNotIn("ghost_type", st)
 
     def test_events_window(self):
-        ev = self.call("phasmo_ereignisse", {"seit_sekunden": 120})
-        self.assertEqual([e["typ"] for e in ev["ereignisse"]], ["jagd_start", "jagd_ende"])
+        ev = self.call("phasmo_events", {"since_seconds": 120})
+        self.assertEqual([e["type"] for e in ev["events"]], ["hunt_start", "hunt_end"])
 
     def test_ghost_is_secret(self):
         tools = {t["name"]: t for t in self.rpc("tools/list")["result"]["tools"]}
-        self.assertIn("NIE", tools["phasmo_geist_geheim"]["description"])
-        g = self.call("phasmo_geist_geheim")
-        self.assertEqual(g["geist"], "Kormos")
-        self.assertIn("GEHEIM", g["regel"])
-        self.assertEqual(g["laut_spickzettel"]["beweise"], "Orb, SB, UV")
-        self.assertEqual(g["lieblingsraum"], "Cooler Room")
+        self.assertIn("NEVER", tools["phasmo_ghost_secret"]["description"])
+        g = self.call("phasmo_ghost_secret")
+        self.assertEqual(g["ghost_type"], "Kormos")
+        self.assertIn("SECRET", g["rule"])
+        self.assertEqual(g["knowledge"]["evidence"], "Orb, Spirit Box, UV")
+        self.assertEqual(g["favourite_room"], "Cooler Room")
 
     def test_knowledge(self):
-        w = self.call("phasmo_wissen")
-        self.assertIn("| Mare |", w["spickzettel"])
-        self.assertEqual(self.call("phasmo_wissen", {"geist": "mare"})["geist"]["Mare"]["beweise"], "Orb, SB, Buch")
+        w = self.call("phasmo_knowledge")
+        self.assertIn("| Mare |", w["overview"])
+        self.assertEqual(self.call("phasmo_knowledge", {"ghost": "mare"})["ghost"]["Mare"]["evidence"], "Orb, Spirit Box, Writing")
+
+    def test_every_ghost_and_topic_complete(self):
+        base = self.call("phasmo_knowledge")
+        sys.path.insert(0, HERE)
+        import phasmo_mcp as m
+        from phasmo_reader import EVIDENCE, GHOST_TYPES
+        rows, sets = m.cheat_rows(), m.evidence_sets()
+        self.assertEqual(set(m.EVIDENCE), set(EVIDENCE))
+        self.assertEqual(set(rows), set(GHOST_TYPES) - {"None"})
+        self.assertEqual(set(m.ghost_details()), set(rows))
+        self.assertTrue(all(m.ghost_details().values()))
+        self.assertTrue(all(len(v) == 3 and v <= set(m.EVIDENCE) for v in sets.values()))
+        self.assertEqual(len({frozenset(v) for v in sets.values()}), 30)      # every combination is unique
+        self.assertGreater(len(base["topics"]), 10)
+        for t in base["topics"]:
+            self.assertTrue(self.call("phasmo_knowledge", {"topic": t})["topic"][t])
+        self.assertNotIn("### Mare", base["overview"])
+
+    def test_knowledge_by_evidence(self):
+        def ask(**kw):
+            return self.call("phasmo_knowledge", kw)["analysis"]
+        r = ask(evidence=["Spirit Box", "Orb"], ruled_out=["DOTS", "EMF"])
+        self.assertEqual(set(r["matching_ghosts"]), {"Kormos", "Mare", "Onryo"})
+        self.assertEqual(r["next_evidence"]["Writing"], {"count_if_found": 1, "count_if_ruled_out": 2})
+        self.assertIn("Still possible", r["mimic"])
+        self.assertIn("certainly ruled out", ask(evidence=["Spirit Box", "Freezing"], ruled_out=["Orb"])["mimic"])
+        # Nightmare: one piece of evidence may be hidden, but not a guaranteed one
+        r = ask(evidence=["Orb"], ruled_out=["Freezing", "Spirit Box"], evidence_per_ghost=2)
+        self.assertNotIn("Hantu", r["matching_ghosts"])
+        self.assertIn("Mare", r["matching_ghosts"])
+        self.assertIn("error", ask(evidence=["Orb"], ruled_out=["Orb"]))
+
+    def test_knowledge_details(self):
+        self.assertIn("40%", self.call("phasmo_knowledge", {"ghost": "Mare"})["ghost"]["Mare"]["details"])
+        self.assertIn("The Twins", self.call("phasmo_knowledge", {"ghost": "twins"})["ghost"])
+        self.assertIsNone(self.call("phasmo_knowledge", {"ghost": "Nonsense"})["ghost"])
+        self.assertIn("topics", self.call("phasmo_knowledge", {"topic": "Nonsense"}))
+        self.assertIn("stand still", self.call("phasmo_ghost_secret")["knowledge"]["details"])
 
     def test_stale_state_hint(self):
         path = os.path.join(self.tmp.name, "phasmo-state.json")
         with open(path, "w", encoding="utf-8") as f:
-            json.dump({"zeit": now(60), "phase": "Auftrag"}, f)
+            json.dump({"time": now(60), "phase": "Contract"}, f)
         st = self.call("phasmo_status")
-        self.assertFalse(st["lesetool_laeuft"])
-        self.assertIn("mitspieler-starten.cmd", st["hinweis"])
+        self.assertFalse(st["reader_running"])
+        self.assertIn("start-companion.cmd", st["note"])
 
 
 if __name__ == "__main__":

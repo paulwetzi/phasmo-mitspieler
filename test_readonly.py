@@ -1,6 +1,6 @@
-"""Stellt sicher, dass phasmo_reader.py nichts im Spiel veraendern kann.
+"""Makes sure phasmo_reader.py cannot change anything in the game.
 
-Start: python -m unittest test_readonly -v
+Run: python -m unittest test_readonly -v
 """
 
 import ast
@@ -10,8 +10,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE_FILE = os.path.join(HERE, "phasmo_reader.py")
 
-# Alles, womit man in einen fremden Prozess schreiben, Code einschleusen,
-# ihn debuggen oder Eingaben simulieren koennte.
+# Everything that could write to another process, inject code,
+# debug it or simulate input.
 FORBIDDEN = [
     "WriteProcessMemory", "NtWriteVirtualMemory", "VirtualProtectEx", "VirtualAllocEx",
     "CreateRemoteThread", "NtCreateThreadEx", "QueueUserAPC", "SetThreadContext",
@@ -29,11 +29,11 @@ class ReadOnlyTest(unittest.TestCase):
 
     def test_no_forbidden_api(self):
         for word in FORBIDDEN:
-            self.assertNotIn(word, self.source, f"verbotene API im Code: {word}")
+            self.assertNotIn(word, self.source, f"forbidden API in the code: {word}")
 
     def test_access_mask_is_read_only(self):
         import phasmo_reader as pr
-        # PROCESS_VM_READ (0x10) | PROCESS_QUERY_INFORMATION (0x400), sonst nichts
+        # PROCESS_VM_READ (0x10) | PROCESS_QUERY_INFORMATION (0x400), nothing else
         self.assertEqual(pr.ACCESS, 0x0410)
 
     def test_only_listed_kernel32_functions(self):
@@ -47,18 +47,18 @@ class ReadOnlyTest(unittest.TestCase):
             if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
                     and node.value.id == "kernel32"):
                 used.add(node.attr)
-        self.assertTrue(used <= allowed, f"nicht freigegebene kernel32-Funktionen: {used - allowed}")
+        self.assertTrue(used <= allowed, f"kernel32 functions that are not allowed: {used - allowed}")
 
     def test_helpers_have_no_process_access(self):
-        # Statuslogik und MCP-Server duerfen das Spiel gar nicht anfassen.
-        for name in ("phasmo_state.py", "phasmo_mcp.py"):
+        # State logic and MCP server must not touch the game at all.
+        for name in ("phasmo_state.py", "phasmo_mcp.py", "phasmo_companion.py"):
             with open(os.path.join(HERE, name), encoding="utf-8") as f:
                 src = f.read()
             for word in ("ctypes", "kernel32", "OpenProcess", "ReadProcessMemory", "Phasmophobia.exe"):
-                self.assertNotIn(word, src, f"{name} enthaelt {word}")
+                self.assertNotIn(word, src, f"{name} contains {word}")
 
     def test_no_file_writes_into_game_folder(self):
-        # Das Tool schreibt nur in den eigenen Projektordner (HERE).
+        # The tool only writes to its own folder (HERE).
         self.assertNotIn("steamapps\\common\\Phasmophobia\\", self.source.replace(
             'r"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Phasmophobia\\Phasmophobia.exe"', ""))
 
