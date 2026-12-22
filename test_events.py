@@ -162,6 +162,28 @@ class StateTest(unittest.TestCase):
             self.assertTrue(all(ok))
 
 
+class ResultTest(unittest.TestCase):
+    def test_only_after_the_round(self):
+        r = ps.RoundResult()
+        for t in range(100):
+            self.assertIsNone(r.update(reading(dead=t > 50), float(t)))      # nothing after death either
+        lobby = reading(phase="Lobby", ghost_type=None, ghost_name=None)
+        self.assertIsNone(r.update(lobby, 100.0))
+        self.assertIsNone(r.update(lobby, 103.9))
+        got = r.update(lobby, 104.0)
+        self.assertEqual((got["ghost_type"], got["dead"]), ("Kormos", True))
+        self.assertIsNone(r.update(lobby, 200.0))                            # only once
+
+    def test_short_dropout_reveals_nothing(self):
+        r = ps.RoundResult()
+        for t in range(0, 60, 2):
+            phase = "Lobby" if t % 4 else "Contract"
+            self.assertIsNone(r.update(reading(phase=phase), float(t)))
+
+    def test_event_has_no_type(self):
+        self.assertEqual(set(ps.event("result", 1.0)), {"time", "t", "type", "text"})
+
+
 class FakeReader:
     """Fake memory for the journal."""
     def __init__(self, states, possible=5):
@@ -197,7 +219,7 @@ class JournalTest(unittest.TestCase):
     def test_three_states(self):
         j, problems = self.poll([1, 1, 2, 0, 0, 0, 0])
         self.assertEqual(j, {"found": ["EMF", "DOTS"], "ruled_out": ["UV"],
-                             "open": ["Freezing", "Orb", "Writing", "Spirit Box"], "possible_ghosts": 5})
+                             "open": ["Freezing", "Orb", "Writing", "Spirit Box"], "possible_ghosts": 5, "selected": None})
         self.assertEqual(problems, [])
 
     def test_wrong_layout_gives_nothing(self):

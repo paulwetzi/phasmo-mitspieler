@@ -69,7 +69,7 @@ class McpTest(unittest.TestCase):
         self.assertIn("tools", r["result"]["capabilities"])
         self.rpc("notifications/initialized", notify=True)
         names = [t["name"] for t in self.rpc("tools/list")["result"]["tools"]]
-        self.assertEqual(names, ["phasmo_status", "phasmo_events", "phasmo_ghost_secret", "phasmo_knowledge"])
+        self.assertEqual(names, ["phasmo_status", "phasmo_events", "phasmo_ghost_secret", "phasmo_result", "phasmo_knowledge"])
         self.assertIn("NEVER", r["result"]["instructions"])
         self.assertEqual(self.rpc("ping")["result"], {})
         self.assertEqual(self.rpc("nosuchmethod")["error"]["code"], -32601)
@@ -98,6 +98,33 @@ class McpTest(unittest.TestCase):
         w = self.call("phasmo_knowledge")
         self.assertIn("| Mare |", w["overview"])
         self.assertEqual(self.call("phasmo_knowledge", {"ghost": "mare"})["ghost"]["Mare"]["evidence"], "Orb, Spirit Box, Writing")
+
+    def result(self, ghost, chosen, found=(), out=()):
+        with open(os.path.join(self.tmp.name, "phasmo-result.json"), "w", encoding="utf-8") as f:
+            json.dump({"time": now(60), "ghost_type": ghost, "ghost_name": "X", "dead": False, "sanity": 5,
+                       "journal": {"found": list(found), "ruled_out": list(out), "selected": chosen}}, f)
+        return self.call("phasmo_result")
+
+    def test_result_never_about_running_round(self):
+        r = self.call("phasmo_result")          # only a running round, no result file yet
+        self.assertIsNone(r["result"])
+        self.assertNotIn("Kormos", json.dumps(r))
+        r = self.result("Shade", "Shade")
+        self.assertIn("warning", r)
+        self.assertNotIn("Kormos", json.dumps(r))
+
+    def test_result_compares_guess_and_evidence(self):
+        e = self.result("Shade", "Aswang", ["Freezing", "Writing", "DOTS"], ["EMF"])["result"]
+        self.assertFalse(e["guess_correct"])
+        self.assertEqual((e["found_correctly"], e["wrongly_ticked"], e["wrongly_ruled_out"], e["not_found"]),
+                         (["Freezing", "Writing"], ["DOTS"], ["EMF"], []))
+        e = self.result("Shade", "Shade", ["Freezing", "Writing"])["result"]
+        self.assertTrue(e["guess_correct"])
+        self.assertEqual(e["not_found"], ["EMF"])
+        self.assertEqual(self.result("The Mimic", "The Mimic", ["Orb"])["result"]["wrongly_ticked"], [])
+        r = self.result("Shade", None)
+        self.assertIsNone(r["result"]["guess_correct"])
+        self.assertIn("note", r)
 
     def test_every_ghost_and_topic_complete(self):
         base = self.call("phasmo_knowledge")

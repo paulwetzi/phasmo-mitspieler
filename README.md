@@ -1,6 +1,6 @@
 # Phasmo Companion
 
-A companion for solo rounds in Phasmophobia (Steam, Windows). A small program reads game values **from the outside and read-only**. Claude gets them through an MCP server and gives you **hints, never the solution**: it speaks up on its own when something happens, and you can ask things like "What should I try next?" or "Where is the ghost right now?".
+A companion for solo rounds in Phasmophobia (Steam, Windows). A small program reads game values **from the outside and read-only**. Claude gets them through an MCP server and gives you **hints, not the solution**: it speaks up on its own when something happens, and you can ask things like "What should I try next?" or "Where is the ghost right now?". Once the round is over it tells you whether you were right.
 
 ## Please read first
 
@@ -39,7 +39,8 @@ To stop, close the window or press **Ctrl+C**.
 Claude Code can start `phasmo_companion.py` with its Monitor tool. The program only reads the files written by the reader and wakes Claude when there is an occasion: round start and end, hunt, prevented hunt, a new mark in your journal, sanity below 50% and 25%, death. If nothing happens for 150 seconds, a tip is due. In between it uses nothing.
 
 - Tell Claude "more often", "less often" or "be quiet" and it adjusts (`--gap SECONDS`) or stops.
-- The companion never outputs the ghost type.
+- During the round the companion never outputs the ghost type. After the round Claude reveals it: which ghost it was, whether your selection in the journal was right and which evidence was wrong or missing.
+- If you selected nothing or Spirit, the tool cannot read your guess and Claude asks you.
 - This needs a Claude Code session with the Monitor tool. Without it you can still ask.
 
 ## MCP tools
@@ -48,12 +49,13 @@ Claude Code can start `phasmo_companion.py` with its Monitor tool. The program o
 | --- | --- |
 | `phasmo_status` | phase, sanity, death, your room and its temperature, ghost room, favourite room, ghost name, hunt, speed and the marks in your journal. **Never** the ghost type. |
 | `phasmo_events` | what happened recently: hunt, prevented hunt, sanity below 50% and 25%, death, room changes, round start and end |
-| `phasmo_ghost_secret` | the ghost type, for Claude only, so that the hints are right. Claude is instructed never to tell you. |
+| `phasmo_ghost_secret` | the ghost type, for Claude only, so that the hints are right. Claude is instructed not to tell you while the round is running. |
+| `phasmo_result` | the last **finished** round: the ghost, whether your guess was right, and which evidence was right, wrong or not found |
 | `phasmo_knowledge` | the [game knowledge](phasmo-knowledge.md): overview, one ghost in detail, a topic (hunts, speed, sanity, mix-ups ...) or which ghosts still fit your evidence |
 
 The MCP server does not touch the game. It only reads the files written by the reader.
 
-**Spoilers:** `phasmo_ghost_secret` and the local file `rounds.log` contain the real type. Do not look there if you want to solve it yourself.
+**Spoilers:** `phasmo_ghost_secret`, `phasmo-result.json` and `rounds.log` contain the real type. Do not look there if you want to solve it yourself.
 
 ## Without Claude
 

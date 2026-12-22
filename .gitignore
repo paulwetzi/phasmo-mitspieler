@@ -3,6 +3,7 @@ rounds.log
 offsets-dump.txt
 phasmo-state.json
 phasmo-events.jsonl
+phasmo-result.json
 
 # Python
 __pycache__/

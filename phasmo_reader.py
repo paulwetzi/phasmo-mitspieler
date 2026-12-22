@@ -77,6 +77,7 @@ OFF = {
     "Player.journal": 0xD0,               # -> JournalController (verified)
     "JournalController.evidenceButtons": 0x1A0,  # -> EvidenceButton[7] (verified, clicked through all 7)
     "JournalController.possibleGhosts": 0x1C8,   # -> List: ghosts still possible after the player's own marks (verified)
+    "JournalController.selectedGhost": 0x1D8,    # number of the ghost the player selected, starts at 0
     "EvidenceButton.state": 0x40,         # 0 empty, 1 ticked, 2 crossed out (verified)
     "LevelRoom.roomName": 0x88,           # corrected, SDK: 0x80
     "LevelRoom.temperature": 0x90,        # corrected (Rewind: 0x88)
@@ -518,6 +519,9 @@ class Poller:
         lst = self.r.u64(jc + OFF["JournalController.possibleGhosts"])
         size = self.r.u32(lst + LIST_SIZE) if lst else None
         out["possible_ghosts"] = size if size is not None and size <= len(GHOST_TYPES) else None
+        chosen = self.r.u32(jc + OFF["JournalController.selectedGhost"])
+        # 0 is the initial value: "Spirit selected" and "nothing selected" cannot be told apart.
+        out["selected"] = GHOST_TYPES[chosen] if 0 < chosen < len(GHOST_TYPES) else None
         return out
 
     def player_count(self, net: int) -> int | None:
@@ -693,6 +697,7 @@ def main() -> int:
                 continue
             poller = Poller(reader, finder)
             detector = ps.EventDetector()
+            rounds = ps.RoundResult()
             last_scan = 0.0
             last_line, last_print = None, 0.0
             while reader.alive():
@@ -718,6 +723,9 @@ def main() -> int:
                         last_line = "locked"
                 else:
                     events = detector.update(s, time.time())
+                    result = rounds.update(s, time.time())
+                    if result and ps.write_state(result, ps.RESULT_FILE):
+                        events.append(ps.event("result", time.time()))
                     ps.append_events(events)
                     for e in events:
                         print(f"  >> {e['text']}")

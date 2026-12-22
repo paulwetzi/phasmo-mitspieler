@@ -48,7 +48,8 @@ class CompanionTest(unittest.TestCase):
 
     def test_nothing_outside_a_round_or_after_death(self):
         self.assertIsNone(self.b.update(state(dead=True), [], 900.0))
-        self.assertEqual(self.b.update(state(phase="Lobby", journal=None), ["round_end"], 901.0), "round_end")
+        self.assertEqual(self.b.update(state(phase="Lobby", journal=None), ["round_end"], 901.0), None)
+        self.assertEqual(self.b.update(state(phase="Lobby", journal=None), ["result"], 905.0), "result")
         self.assertIsNone(self.b.update(state(phase="Lobby", journal=None), [], 2000.0))
 
     def test_reader_gone_is_reported_once(self):
@@ -57,7 +58,7 @@ class CompanionTest(unittest.TestCase):
         self.assertIsNone(self.b.update({"phase": "Searching classes", "age_seconds": 40}, [], 501.0))
 
     def test_never_contains_type(self):
-        for reason in pc.WHAT_TO_DO:
+        for reason in set(pc.WHAT_TO_DO) - {"result"}:      # only the result after the round names it
             self.assertNotIn("Kormos", json.dumps(self.b.line(reason, state(), 9.0), ensure_ascii=False))
         self.assertNotIn("ghost_type", pc.STATUS_FIELDS)
 

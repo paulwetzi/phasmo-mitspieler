@@ -18,6 +18,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(HERE, "phasmo-state.json")
 EVENTS_FILE = os.path.join(HERE, "phasmo-events.jsonl")
+RESULT_FILE = os.path.join(HERE, "phasmo-result.json")   # last FINISHED round, with the ghost type
 
 MODES = ("hints", "all")
 TYPE_FIELDS = ("ghost_type", "ghost_secondary_type")      # only in mode "all"
@@ -25,6 +26,7 @@ TYPE_FIELDS = ("ghost_type", "ghost_secondary_type")      # only in mode "all"
 EVENT_TEXT = {
     "round_start": "The round has started. I am reading along.",
     "round_end": "The round is over.",
+    "result": "The result of the round is in.",
     "hunt_start": "Hunt! Hide!",
     "hunt_end": "The hunt is over.",
     "hunt_prevented": "The ghost tried to hunt but was stopped.",
@@ -36,6 +38,7 @@ EVENT_TEXT = {
 
 WRITE_TRIES = 30
 PREVENTED_WINDOW = 2.0   # s: attempt without a hunt for this long -> "prevented"
+ROUND_OVER = 4.0         # s: the round must be gone this long before it is revealed
 ROOM_STABLE = 3.0        # s: a new ghost room must stay the same for this long
 
 
@@ -99,6 +102,34 @@ def append_events(events: list[dict], path: str = EVENTS_FILE) -> None:
 def event(kind: str, t: float, **data) -> dict:
     text = EVENT_TEXT[kind].format(**data)
     return {"time": now_iso(), "t": round(t, 2), "type": kind, "text": text, **data}
+
+
+class RoundResult:
+    """Remembers the running round and hands it out exactly once when it is certainly over.
+
+    Nothing ever comes out during the round. A short dropout while reading does not
+    reveal anything, because the round has to be gone for ROUND_OVER seconds.
+    """
+
+    def __init__(self):
+        self.last: dict | None = None
+        self.gone_since: float | None = None
+
+    def update(self, s: dict, t: float) -> dict | None:
+        if s.get("phase") == "Contract":
+            self.gone_since = None
+            if s.get("ghost_type"):
+                self.last = dict(s)
+            return None
+        if self.last is None:
+            return None
+        if self.gone_since is None:
+            self.gone_since = t
+        if t - self.gone_since < ROUND_OVER:
+            return None
+        s, self.last, self.gone_since = self.last, None, None
+        return {"time": now_iso(), "ghost_type": s["ghost_type"], "ghost_name": s.get("ghost_name"),
+                "dead": s.get("dead"), "sanity": s.get("sanity"), "journal": s.get("journal")}
 
 
 class EventDetector:

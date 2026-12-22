@@ -9,7 +9,8 @@ between occasions.
     python phasmo_companion.py [--gap 150]
 
 Only reads phasmo-state.json and phasmo-events.jsonl, no access to the game.
-NEVER prints the ghost type, not even if the reader runs in mode "all".
+While the round is running it NEVER prints the ghost type, not even if the reader
+runs in mode "all". The result only comes after the round.
 """
 
 from __future__ import annotations
@@ -27,17 +28,18 @@ MIN_GAP = 15.0         # s minimum gap for less important things
 JOURNAL_SETTLE = 3.0   # s: collect marks until the player is done clicking
 SEARCH_TIME = 120.0    # s: the class search may take this long without new data
 
-URGENT = {"hunt_start", "death", "round_start", "round_end"}
+URGENT = {"hunt_start", "death", "round_start", "result"}
 WHAT_TO_DO = {
     "start": "Briefly say that you are following along. If a round is running: one fitting tip.",
     "round_start": "One short starting tip (find the ghost room, equipment).",
-    "round_end": "Wrap up briefly. Do not name the ghost type.",
+    "result": "The round is over, now you may reveal it: name the ghost, say whether the guess was right and which "
+              "evidence was wrong or missing. Casual, two or three sentences.",
     "hunt_start": "Warn at once, one short sentence at most.",
     "hunt_end": "One sentence: what makes sense now (e.g. UV on doors, renew protection).",
     "hunt_prevented": "One sentence: renew protection, use the break.",
     "sanity_50": "One sentence about sanity and what it means now.",
     "sanity_25": "One sentence: hunts get more frequent, protection and hiding spot ready?",
-    "death": "Brief sympathy. Do not name the ghost type, not even now.",
+    "death": "Brief sympathy. Do not name the ghost type yet, the result comes after the round.",
     "journal": "React to the new mark and suggest the most useful next step.",
     "tip": "One concrete next step that fits the situation and the open evidence. Do not repeat yourself.",
     "reader_off": "Say that no data is coming in any more: start start-companion.cmd.",
@@ -108,6 +110,8 @@ class Companion:
         out = {"reason": reason, "do": WHAT_TO_DO[reason]}
         if reason == "hunt_start":          # as short as possible, this is urgent
             return out
+        if reason == "result":
+            return dict(out, **mcp.round_result())
         out["status"] = {k: state[k] for k in STATUS_FIELDS if state.get(k) is not None}
         if self.round_start is not None:
             out["round_minutes"] = round((t - self.round_start) / 60, 1)
@@ -155,6 +159,9 @@ def main() -> int:
     tail = EventTail(mcp.EVENTS_FILE)
     b = Companion(time.time(), max(30.0, args.gap))
     state = mcp.status()                                   # without the ghost type
+    while state.get("phase") == "Searching classes" and (state.get("age_seconds") or 0) <= SEARCH_TIME:   # the reader is just starting
+        time.sleep(1)
+        state = mcp.status()
     b.update(state, [], time.time())
     say("start" if state.get("reader_running") else "reader_off", state, time.time())
     while True:

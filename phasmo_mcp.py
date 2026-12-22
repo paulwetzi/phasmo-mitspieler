@@ -30,12 +30,13 @@ import time
 DIR = os.environ.get("PHASMO_DIR") or os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(DIR, "phasmo-state.json")
 EVENTS_FILE = os.path.join(DIR, "phasmo-events.jsonl")
+RESULT_FILE = os.path.join(DIR, "phasmo-result.json")
 ROUND_LOG = os.path.join(DIR, "rounds.log")
 KNOWLEDGE_FILE = os.environ.get("PHASMO_KNOWLEDGE") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "phasmo-knowledge.md")
 
 SERVER_NAME = "phasmo"
-SERVER_VERSION = "1.4.0"
+SERVER_VERSION = "1.5.0"
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 STALE_AFTER = 5.0          # s: older -> the reader is probably not running
 SPOILER_FIELDS = ("ghost_type", "ghost_secondary_type")
@@ -50,9 +51,11 @@ COMPANION_CMD = '"{}" "{}"'.format(*(p.replace("\\", "/") for p in (
 INSTRUCTIONS = (
     "Phasmophobia companion for solo rounds. Answer in the player's language. "
     "Give HINTS, not the solution: the player wants to identify the ghost. "
-    "NEVER TELL THE PLAYER THE GHOST TYPE, not even when asked or after the round: do not name or "
-    "paraphrase it, do not confirm or deny a guess. You may know it (phasmo_ghost_secret) to give fitting "
-    "hints. If asked for the solution, decline kindly and offer a hint. "
+    "WHILE THE ROUND IS RUNNING, NEVER TELL THE PLAYER THE GHOST TYPE, not even when asked or when they are "
+    "dead: do not name or paraphrase it, do not confirm or deny a guess. You may know it "
+    "(phasmo_ghost_secret) to give fitting hints. If asked for the solution, decline kindly and offer a hint. "
+    "AFTER THE ROUND reveal it, but only with what phasmo_result returns: was the guess right, which "
+    "evidence was wrong or missing. Casual, two or three sentences, no blame. "
     "Look up mechanics with phasmo_knowledge (ghost, topic or evidence) instead of using memory. "
     "GIVE TIPS ON YOUR OWN: as soon as the player plays or wants to play, start the Monitor tool once "
     "(load it via ToolSearch if needed) with timeout_ms 1800000 and the command " + COMPANION_CMD + " . "
@@ -94,12 +97,20 @@ TOOLS = [
     {
         "name": "phasmo_ghost_secret",
         "description": (
-            "SECRET, FOR YOU ONLY: the real ghost type of the current or last round. The player NEVER wants to "
-            "learn it, not even when asked and not after the round. Never name or paraphrase it, hint at it by "
-            "exclusion, or confirm/deny a guess. Use it and the details to give fitting hints without "
-            "revealing the type."
+            "SECRET, FOR YOU ONLY: the real ghost type of the current or last round. While the round is running "
+            "NEVER name or paraphrase it, hint at it by exclusion, or confirm/deny a guess, not even when "
+            "asked. Use it and the details to give fitting hints. To reveal it after the round: phasmo_result."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "phasmo_result",
+        "description": (
+            "Result of the last FINISHED round, the player may hear this: ghost type, what they selected in "
+            "the journal, whether that was right, and which evidence was right, wrong, wrongly ruled out or not "
+            "found. Never returns anything about a running round."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "phasmo_knowledge",
@@ -140,10 +151,10 @@ def _age(iso: str | None) -> float | None:
         return None
 
 
-def _load_state() -> dict | None:
+def _load(path: str) -> dict | None:
     for _ in range(10):
         try:
-            with open(STATE_FILE, encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 return json.load(f)
         except PermissionError:         # Windows: the file is being replaced right now
             time.sleep(0.02)
@@ -153,7 +164,7 @@ def _load_state() -> dict | None:
 
 
 def status() -> dict:
-    st = _load_state()
+    st = _load(STATE_FILE)
     if st is None:
         return {"reader_running": False,
                 "note": "No state file. The player should start start-companion.cmd in the tool's folder."}
@@ -312,8 +323,36 @@ def knowledge(ghost: str | None = None, topic: str | None = None, evidence=None,
     return out
 
 
-SECRET_RULE = ("SECRET: never tell the player this type, do not paraphrase it, do not confirm or deny a guess, "
-               "not even when asked or after the round.")
+def round_result() -> dict:
+    """Result of the last FINISHED round. The file is only written after the round has ended."""
+    r = _load(RESULT_FILE)
+    if not r or not r.get("ghost_type"):
+        return {"result": None, "note": "No finished round recorded yet. Reveal nothing about the running round."}
+    ghost, j = r["ghost_type"], r.get("journal") or {}
+    real = evidence_sets().get(ghost, set())
+    shown = real | {"Orb"} if ghost == "The Mimic" else real      # its orbs are really visible
+    found, out_ = set(j.get("found", ())), set(j.get("ruled_out", ()))
+    chosen = j.get("selected")
+    age = _age(r.get("time"))
+    res = {"ghost_type": ghost, "ghost_name": r.get("ghost_name"), "guessed": chosen,
+           "guess_correct": chosen == ghost if chosen else None,
+           "ghost_evidence": [e for e in EVIDENCE if e in shown],
+           "found_correctly": [e for e in EVIDENCE if e in found & shown],
+           "wrongly_ticked": [e for e in EVIDENCE if e in found - shown],
+           "wrongly_ruled_out": [e for e in EVIDENCE if e in out_ & shown],
+           "not_found": [e for e in EVIDENCE if e in shown - found - out_],
+           "died": r.get("dead"), "minutes_ago": round(age / 60, 1) if age is not None else None}
+    out = {"result": res}
+    if not chosen:
+        out["note"] = ("Guess not readable: nothing selected, or Spirit (same value). Ask what they guessed "
+                          "instead of claiming right or wrong.")
+    if status().get("phase") == "Contract":
+        out["warning"] = "A new round is already running. This result is only about the previous one."
+    return out
+
+
+SECRET_RULE = ("SECRET while the round is running: do not tell or paraphrase this type, do not confirm or deny a "
+               "guess, not even when asked. Reveal only with phasmo_result.")
 
 
 def ghost_secret() -> dict:
@@ -369,6 +408,8 @@ def handle(msg: dict) -> dict | None:
                 result = text_result(recent_events(float(args.get("since_seconds", 300)), int(args.get("max", 20))))
             elif name == "phasmo_ghost_secret":
                 result = text_result(ghost_secret())
+            elif name == "phasmo_result":
+                result = text_result(round_result())
             elif name == "phasmo_knowledge":
                 result = text_result(knowledge(args.get("ghost"), args.get("topic"), args.get("evidence"),
                                             args.get("ruled_out"), int(args.get("evidence_per_ghost", 3))))
