@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 import unittest
+import unittest.mock
 
 import phasmo_companion as pc
 
@@ -25,8 +26,38 @@ class CompanionTest(unittest.TestCase):
         self.b.update(state(), [], 0.0)
 
     def test_quiet_round_gives_regular_tips(self):
-        got = [t for t in range(1, 500) if self.b.update(state(), [], float(t)) == "tip"]
-        self.assertEqual(got, [150, 300, 450])
+        got = [(t, r) for t in range(1, 460) if (r := self.b.update(state(), [], float(t)))]
+        self.assertEqual(got, [(75, "joke"), (150, "tip"), (225, "joke"), (300, "tip"),
+                               (375, "joke"), (450, "tip")])
+
+    def test_jokes_can_be_switched_off(self):
+        b = pc.Companion(0.0, 150, jokes=False)
+        b.update(state(), [], 0.0)
+        self.assertEqual({b.update(state(), [], float(t)) for t in range(1, 400)}, {None, "tip"})
+
+    def test_no_joke_in_hunt_or_after_death(self):
+        self.b.update(state(hunting=True), ["hunt_start"], 10.0)
+        for t in range(11, 140):
+            self.assertIsNone(self.b.update(state(hunting=True), [], float(t)))
+        for t in range(140, 400):
+            self.assertIsNone(self.b.update(state(dead=True), [], float(t)))
+
+    def test_joke_ideas_do_not_repeat(self):
+        n = len(pc.JOKE_IDEAS)
+        self.assertEqual({self.b.idea() for _ in range(n)}, set(pc.JOKE_IDEAS))
+
+    def test_lines_are_not_cut_off(self):
+        long = state(["Freezing", "Writing"], ["EMF", "Spirit Box"], player_room="Upstairs Bathroom", ghost_room="Upstairs Bathroom",
+                     temperature=-10.5)
+        long["journal"].update(open=["DOTS", "UV", "Orb"], selected="Deildegast")
+        for reason in pc.WHAT_TO_DO:
+            with unittest.mock.patch.object(pc.mcp, "round_result", return_value={"note": "x", "result": {
+                    "ghost_type": "Deildegast", "ghost_name": "A B", "guessed": "Poltergeist", "guess_correct": False,
+                    "ghost_evidence": ["EMF"], "found_correctly": ["EMF"], "wrongly_ticked": ["Orb", "Freezing"],
+                    "wrongly_ruled_out": ["DOTS"], "not_found": ["Writing"], "died": True,
+                    "minutes_ago": 0.1}}):
+                text = json.dumps(self.b.line(reason, long, 5999.0), ensure_ascii=False)
+            self.assertLessEqual(len(text), pc.MAX_LINE, reason)
 
     def test_hunt_is_immediate_and_silences_tips(self):
         self.assertEqual(self.b.update(state(hunting=True), ["hunt_start"], 1.0), "hunt_start")

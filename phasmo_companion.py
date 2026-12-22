@@ -6,7 +6,7 @@ Made for the Monitor tool of Claude Code: every printed line is an occasion (JSO
 and starts a short turn, so the player does not have to ask. Nothing is used up
 between occasions.
 
-    python phasmo_companion.py [--gap 150]
+    python phasmo_companion.py [--gap 150] [--no-jokes]
 
 Only reads phasmo-state.json and phasmo-events.jsonl, no access to the game.
 While the round is running it NEVER prints the ghost type, not even if the reader
@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import sys
 import time
 
@@ -42,17 +43,33 @@ WHAT_TO_DO = {
     "death": "Brief sympathy. Do not name the ghost type yet, the result comes after the round.",
     "journal": "React to the new mark and suggest the most useful next step.",
     "tip": "One concrete next step that fits the situation and the open evidence. Do not repeat yourself.",
+    "joke": "Only one short, silly sentence to lighten the mood, based on the idea. May tease the player. No tip, "
+            "do not repeat yourself, no hint at the ghost type.",
     "reader_off": "Say that no data is coming in any more: start start-companion.cmd.",
 }
-STATUS_FIELDS = ("phase", "sanity", "dead", "player_room", "temperature", "ghost_room", "favourite_room",
-                 "hunting", "journal")
+JOKE_IDEAS = (
+    "bad ghost pun", "praise the player wildly for something tiny",
+    "roast the player as the worst ghost hunter ever", "the ghost gossips about the player",
+    "mock the player's courage or sense of direction", "school report for the player with awful grades",
+    "comment on the round like a football commentator", "absurd ghost hunter wisdom",
+    "hotel review for this house", "the ghost has complained to the landlord",
+    "pointless made-up statistic", "dramatic film trailer in one sentence",
+    "what the ghost is putting on its to-do list", "advertising slogan for a device from the truck",
+    "excuse for not coming inside with them", "weather report for the coldest room",
+    "job advert for a ghost hunter", "flatmate quarrel between the player and the ghost",
+)
+MAX_LINE = 480         # characters: Claude Code cuts longer messages
+STATUS_FIELDS = ("sanity", "dead", "player_room", "temperature", "ghost_room")
 
 
 class Companion:
     """Pure logic: state and new events become at most one occasion per step."""
 
-    def __init__(self, t: float, tip_gap: float = TIP_GAP):
+    def __init__(self, t: float, tip_gap: float = TIP_GAP, jokes: bool = True):
         self.tip_gap = tip_gap
+        self.jokes = jokes
+        self.ideas: list[str] = []
+        self.last_joke = t
         self.last_said = t
         self.round_start: float | None = None
         self.last_evidence = t
@@ -79,7 +96,9 @@ class Companion:
             self.last_evidence = t
 
         reason = self._reason(state, events, t, in_round)
-        if reason:
+        if reason == "joke":              # does not delay the next tip
+            self.last_joke = t
+        elif reason:
             self.last_said = t
             if reason == "journal":
                 self.journal_changed = None
@@ -102,20 +121,39 @@ class Companion:
             if e in WHAT_TO_DO:
                 return e
         quiet = t - self.last_said
-        if self.journal_changed is not None and t - self.journal_changed >= JOURNAL_SETTLE and quiet >= MIN_GAP:
-            return "journal"
-        return "tip" if quiet >= self.tip_gap else None
+        if self.journal_changed is not None:
+            settled = t - self.journal_changed >= JOURNAL_SETTLE
+            return "journal" if settled and min(quiet, t - self.last_joke) >= MIN_GAP else None
+        if quiet >= self.tip_gap:
+            return "tip"
+        if self.jokes and quiet >= self.tip_gap / 2 and self.last_joke <= self.last_said:
+            return "joke"                 # exactly one, halfway to the next tip
+        return None
+
+    def idea(self) -> str:
+        if not self.ideas:                  # use all of them before shuffling again
+            self.ideas = random.sample(JOKE_IDEAS, len(JOKE_IDEAS))
+        return self.ideas.pop()
 
     def line(self, reason: str, state: dict, t: float) -> dict:
         out = {"reason": reason, "do": WHAT_TO_DO[reason]}
         if reason == "hunt_start":          # as short as possible, this is urgent
             return out
         if reason == "result":
-            return dict(out, **mcp.round_result())
-        out["status"] = {k: state[k] for k in STATUS_FIELDS if state.get(k) is not None}
+            r = mcp.round_result()
+            note = {"note": "Guess not readable, ask the player."} if "note" in r else {}
+            res = {k: v for k, v in (r["result"] or {}).items() if v not in (None, [], False) or k == "guess_correct"}
+            for k in ("minutes_ago", "ghost_name", "ghost_evidence"):
+                res.pop(k, None)
+            return dict(out, **note, result=res)
+        if reason == "joke":
+            return dict(out, idea=self.idea(), room=state.get("player_room"), sanity=state.get("sanity"))
+        out["status"] = {k: state[k] for k in STATUS_FIELDS if state.get(k) not in (None, False)}
+        if state.get("journal"):
+            out["status"]["journal"] = {k: v for k, v in state["journal"].items() if v}
         if self.round_start is not None:
             out["round_minutes"] = round((t - self.round_start) / 60, 1)
-            out["minutes_without_new_mark"] = round((t - self.last_evidence) / 60, 1)
+            out["minutes_without_mark"] = round((t - self.last_evidence) / 60, 1)
         return out
 
 
@@ -150,6 +188,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Wakes Claude when there is an occasion for a tip")
     ap.add_argument("--gap", type=float, default=TIP_GAP,
                     help=f"seconds of quiet until the next tip (default {TIP_GAP:.0f})")
+    ap.add_argument("--no-jokes", action="store_true", help="no funny lines in between")
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -157,9 +196,9 @@ def main() -> int:
         print(json.dumps(b.line(reason, state, t), ensure_ascii=False), flush=True)
 
     tail = EventTail(mcp.EVENTS_FILE)
-    b = Companion(time.time(), max(30.0, args.gap))
+    b = Companion(time.time(), max(30.0, args.gap), jokes=not args.no_jokes)
     state = mcp.status()                                   # without the ghost type
-    while state.get("phase") == "Searching classes" and (state.get("age_seconds") or 0) <= SEARCH_TIME:   # the reader is just starting
+    while state.get("phase") == "Searching classes" and (state.get("age_seconds") or 0) <= SEARCH_TIME:   # Lesetool startet gerade
         time.sleep(1)
         state = mcp.status()
     b.update(state, [], time.time())

@@ -39,6 +39,7 @@ To stop, close the window or press **Ctrl+C**.
 Claude Code can start `phasmo_companion.py` with its Monitor tool. The program only reads the files written by the reader and wakes Claude when there is an occasion: round start and end, hunt, prevented hunt, a new mark in your journal, sanity below 50% and 25%, death. If nothing happens for 150 seconds, a tip is due. In between it uses nothing.
 
 - Tell Claude "more often", "less often" or "be quiet" and it adjusts (`--gap SECONDS`) or stops.
+- **Jokes:** About halfway between two tips there is a silly one-liner that may tease you a bit. Never during a hunt. Say "no jokes" and Claude starts the companion with `--no-jokes`.
 - During the round the companion never outputs the ghost type. After the round Claude reveals it: which ghost it was, whether your selection in the journal was right and which evidence was wrong or missing.
 - If you selected nothing or Spirit, the tool cannot read your guess and Claude asks you.
 - This needs a Claude Code session with the Monitor tool. Without it you can still ask.

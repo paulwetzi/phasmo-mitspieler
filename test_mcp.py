@@ -71,6 +71,7 @@ class McpTest(unittest.TestCase):
         names = [t["name"] for t in self.rpc("tools/list")["result"]["tools"]]
         self.assertEqual(names, ["phasmo_status", "phasmo_events", "phasmo_ghost_secret", "phasmo_result", "phasmo_knowledge"])
         self.assertIn("NEVER", r["result"]["instructions"])
+        self.assertLess(len(r["result"]["instructions"]), 2000)      # otherwise Claude Code cuts them
         self.assertEqual(self.rpc("ping")["result"], {})
         self.assertEqual(self.rpc("nosuchmethod")["error"]["code"], -32601)
 
